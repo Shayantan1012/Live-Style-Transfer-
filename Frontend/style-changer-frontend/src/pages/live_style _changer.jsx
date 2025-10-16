@@ -1,74 +1,144 @@
-import React, { useRef, useState, useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import "./ieee-style.scss";
 
+/**
+ * IEEEArtStyleConverter (Fetch API version)
+ * - Replaces axios / redux thunk with fetch + FormData
+ * - AbortController used for timeout
+ * - Revokes object URLs on unmount to avoid leaks
+ */
 export default function IEEEArtStyleConverter() {
-  const canvasRef = useRef(null);
-  const [inputImage, setInputImage] = useState(null);
-  const [inputPreview, setInputPreview] = useState(null);
-  const [styleImage, setStyleImage] = useState(null);
+  const [contentFile, setContentFile] = useState(null);
+  const [styleFile, setStyleFile] = useState(null);
+  const [contentPreview, setContentPreview] = useState(null);
   const [stylePreview, setStylePreview] = useState(null);
+  const [outputImage, setOutputImage] = useState(null); // data URL
+  const [iterations, setIterations] = useState(200);
+  const [loading, setLoading] = useState(false);
 
+  // Revoke object URLs on unmount
   useEffect(() => {
-    drawOutput();
-  }, [inputImage, styleImage]);
+    return () => {
+      if (contentPreview) URL.revokeObjectURL(contentPreview);
+      if (stylePreview) URL.revokeObjectURL(stylePreview);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const drawOutput = () => {
-    const canvas = canvasRef.current;
-    if (!canvas || !inputImage) return;
-    const ctx = canvas.getContext("2d");
-
-    canvas.width = inputImage.width;
-    canvas.height = inputImage.height;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-    ctx.drawImage(inputImage, 0, 0, canvas.width, canvas.height);
-
-    // Apply light blend of style
-    if (styleImage) {
-      ctx.globalAlpha = 0.25;
-      ctx.drawImage(styleImage, 0, 0, canvas.width, canvas.height);
-      ctx.globalAlpha = 1;
-    }
-  };
-
-  const handleInputUpload = (e) => {
+  const handleContentUpload = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      setInputImage(img);
-      setInputPreview(url);
-    };
-    img.src = url;
+    if (contentPreview) URL.revokeObjectURL(contentPreview);
+    setContentFile(file);
+    setContentPreview(URL.createObjectURL(file));
   };
 
   const handleStyleUpload = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      setStyleImage(img);
-      setStylePreview(url);
-    };
-    img.src = url;
-  };
-
-  const handleSave = () => {
-    const c = canvasRef.current;
-    if (!c) return;
-    const link = document.createElement("a");
-    link.download = "styled-image.png";
-    link.href = c.toDataURL("image/png");
-    link.click();
+    if (stylePreview) URL.revokeObjectURL(stylePreview);
+    setStyleFile(file);
+    setStylePreview(URL.createObjectURL(file));
   };
 
   const handleReset = () => {
-    setInputImage(null);
-    setInputPreview(null);
-    setStyleImage(null);
+    if (contentPreview) URL.revokeObjectURL(contentPreview);
+    if (stylePreview) URL.revokeObjectURL(stylePreview);
+    setContentFile(null);
+    setStyleFile(null);
+    setContentPreview(null);
     setStylePreview(null);
+    setOutputImage(null);
+    setIterations(200);
+    setLoading(false);
+  };
+
+  const handleSave = () => {
+    if (!outputImage) return;
+    const link = document.createElement("a");
+    link.href = outputImage;
+    link.download = "styled_output.png";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const handleUpload = async () => {
+    if (!contentFile || !styleFile) {
+      alert("Please upload both content and style images first.");
+      return;
+    }
+
+    setLoading(true);
+    setOutputImage(null);
+
+    const formData = new FormData();
+    formData.append("content", contentFile);
+    formData.append("style", styleFile);
+    formData.append("iterations", Number(iterations));
+
+    // debug FormData contents
+    for (const pair of formData.entries()) {
+      console.log("FormData:", pair[0], pair[1]);
+    }
+
+    // Use AbortController to add timeout to fetch
+    const controller = new AbortController();
+    const timeoutMs = 120000; // 120s
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      // Replace VITE_BACKEND_URL + endpoint as appropriate
+      const backendBase = import.meta.env.VITE_BACKEND_URL || "";
+      const res = await fetch(`${backendBase}/api/style-transfer`, {
+        method: "POST",
+        body: formData,
+        // Important: DO NOT set Content-Type header for FormData — browser will set it
+        signal: controller.signal,
+        // include credentials if your backend requires cookies; otherwise remove
+        credentials: "include",
+      });
+
+      clearTimeout(timeoutId);
+
+      if (!res.ok) {
+        // try to parse JSON error if present
+        let errorBody = null;
+        try {
+          errorBody = await res.json();
+        } catch (e) {
+          errorBody = await res.text();
+        }
+        console.error("Server returned error:", res.status, errorBody);
+        alert(`Server error: ${res.status}. See console for details.`);
+        return;
+      }
+
+      // assume server sends JSON like { success: true, output_image: "<base64>" }
+      const data = await res.json();
+      console.log("Server payload:", data);
+
+      if (data?.success && data?.output_image) {
+        setOutputImage(`data:image/png;base64,${data.output_image}`);
+      } else if (data?.output_image) {
+        // fallback if server doesn't include success flag
+        setOutputImage(`data:image/png;base64,${data.output_image}`);
+      } else {
+        console.error("Unexpected response shape:", data);
+        alert("Failed to process image. Check console for server response.");
+      }
+    } catch (err) {
+      clearTimeout(timeoutId);
+      if (err.name === "AbortError") {
+        console.error("Upload aborted (timeout).");
+        alert("Request timed out. Try reducing image size or increasing timeout.");
+      } else {
+        console.error("Fetch error:", err);
+        alert("Network error while uploading. See console for details.");
+      }
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -88,18 +158,15 @@ export default function IEEEArtStyleConverter() {
 
       <div className="container">
         <div className="panels-grid">
-          {/* Input Image */}
-          <div className="panel input-panel">
+          {/* Input Image Panel */}
+          <div className="panel">
             <div className="panel-title">📸 Input Image</div>
             <div className="panel-content">
-              <label
-                className={`upload-area ${inputPreview ? "has-image" : ""}`}
-                aria-label="Upload input image"
-              >
-                {inputPreview ? (
+              <label className={`upload-area ${contentPreview ? "has-image" : ""}`}>
+                {contentPreview ? (
                   <img
-                    src={inputPreview}
-                    alt="Input preview"
+                    src={contentPreview}
+                    alt="Input Preview"
                     className="style-preview-image"
                   />
                 ) : (
@@ -107,37 +174,29 @@ export default function IEEEArtStyleConverter() {
                     <div className="upload-icon">🖼️</div>
                     <div className="upload-text">
                       <strong>Upload Image</strong>
-                      <div>Click or drag to select an image</div>
+                      <div>Click or drag to select</div>
                     </div>
                   </div>
                 )}
                 <input
                   type="file"
                   accept="image/*"
-                  onChange={handleInputUpload}
-                  style={{
-                    position: "absolute",
-                    inset: 0,
-                    opacity: 0,
-                    cursor: "pointer",
-                  }}
+                  onChange={handleContentUpload}
+                  style={{ position: "absolute", inset: 0, opacity: 0, cursor: "pointer" }}
                 />
               </label>
             </div>
           </div>
 
-          {/* Style Reference */}
-          <div className="panel style-panel">
+          {/* Style Reference Panel */}
+          <div className="panel">
             <div className="panel-title">🎨 Style Reference</div>
             <div className="panel-content">
-              <label
-                className={`upload-area ${stylePreview ? "has-image" : ""}`}
-                aria-label="Upload style image"
-              >
+              <label className={`upload-area ${stylePreview ? "has-image" : ""}`}>
                 {stylePreview ? (
                   <img
                     src={stylePreview}
-                    alt="Style preview"
+                    alt="Style Preview"
                     className="style-preview-image"
                   />
                 ) : (
@@ -153,36 +212,81 @@ export default function IEEEArtStyleConverter() {
                   type="file"
                   accept="image/*"
                   onChange={handleStyleUpload}
-                  style={{
-                    position: "absolute",
-                    inset: 0,
-                    opacity: 0,
-                    cursor: "pointer",
-                  }}
+                  style={{ position: "absolute", inset: 0, opacity: 0, cursor: "pointer" }}
                 />
               </label>
             </div>
           </div>
 
-          {/* Output */}
-          <div className="panel output-panel">
+          {/* Styled Output */}
+          <div className="panel">
             <div className="panel-title">✨ Styled Output</div>
             <div className="panel-content">
-              <div className="video-placeholder">
-                <canvas ref={canvasRef} aria-label="Styled output canvas" />
-              </div>
+              {loading ? (
+                <p style={{ color: "#00d4ff" }}>Processing... please wait ⏳</p>
+              ) : outputImage ? (
+                <img
+                  src={outputImage}
+                  alt="Styled Output"
+                  className="style-preview-image"
+                />
+              ) : (
+                <p style={{ color: "#808ca0" }}>Your output will appear here</p>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Only Buttons (Removed Slider) */}
+        {/* Controls Section */}
         <div className="controls-section">
-          <div className="button-group">
-            <button className="btn btn-secondary" onClick={handleReset}>
-              🔄 Reset
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "center",
+              alignItems: "center",
+              gap: "1rem",
+              flexWrap: "wrap",
+              width: "100%",
+            }}
+          >
+            <label
+              style={{
+                color: "#00d4ff",
+                fontWeight: "600",
+                display: "flex",
+                alignItems: "center",
+                gap: "0.5rem",
+              }}
+            >
+              Iterations:
+              <input
+                type="number"
+                min="10"
+                max="1000"
+                value={iterations}
+                onChange={(e) => setIterations(Number(e.target.value))}
+                style={{
+                  width: "100px",
+                  padding: "6px",
+                  borderRadius: "6px",
+                  border: "1px solid #00d4ff",
+                  backgroundColor: "rgba(0,0,0,0.2)",
+                  color: "#fff",
+                  textAlign: "center",
+                }}
+              />
+            </label>
+
+            <button className="btn btn-primary" onClick={handleUpload} disabled={loading}>
+              {loading ? "Processing..." : "Upload"}
             </button>
-            <button className="btn btn-secondary" onClick={handleSave}>
-              💾 Save Output
+
+            <button className="btn btn-secondary" onClick={handleReset} disabled={loading}>
+              Reset
+            </button>
+
+            <button className="btn btn-secondary" onClick={handleSave} disabled={!outputImage}>
+              Save Output
             </button>
           </div>
         </div>

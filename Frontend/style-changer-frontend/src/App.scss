@@ -1,0 +1,11 @@
+.root{
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  font-style: afacad-flux-font1;
+}
+.root::-webkit-scrollbar {
+  display: none;
+}

@@ -1,0 +1,18 @@
+# --- Core Deep Learning (GPU-enabled) ---
+torch
+torchvision
+
+
+# --- Image & Computer Vision ---
+opencv-python
+Pillow
+numpy
+
+# --- Progress bar ---
+tqdm
+
+# --- Optional utilities (safe additions) ---
+matplotlib
+
+Flask
+flask_cors
